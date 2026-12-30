@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>동네 한 바퀴 카트</title>
+<meta name="claude:search" content="위에서 내려다보는 카트 레이싱 게임. 컴퓨터 카트 세 대와 세 바퀴를 겨루며, 드리프트로 부스트를 모은다. 키보드와 터치로 조작한다.">
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0}
+body{background:#2f7d4f;overflow:hidden;font-family:system-ui,sans-serif;color:#fff;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{width:100%;height:100%;display:block}
+#hud{position:fixed;top:env(safe-area-inset-top,0px);left:0;right:0;padding:12px 16px;display:flex;justify-content:space-between;font-weight:800;font-size:18px;text-shadow:0 2px 0 #0007}
+#gauge{position:fixed;top:calc(env(safe-area-inset-top,0px) + 48px);left:25%;width:50%;height:12px;border-radius:6px;background:#0006;overflow:hidden}
+#fill{display:block;height:100%;width:0;background:#ffd23f}
+#shop button{padding:8px 10px;font-size:13px;margin:3px}
+#text{white-space:pre-line}
+#msg{overflow:auto;justify-content:safe center!important}
+#maps button{padding:9px 12px;font-size:14px;margin:3px}
+#mini{position:fixed;top:calc(env(safe-area-inset-top,0px) + 70px);right:12px;width:110px;height:110px;background:#0005;border-radius:12px}
+#msg{position:fixed;inset:0;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;background:#14324acc;text-align:center;padding:20px}
+h1{margin:0;font-size:clamp(28px,8vw,48px)}
+p{margin:0;line-height:1.7}
+button{font:800 18px system-ui;border:0;border-radius:12px;background:#ffd23f;color:#222;cursor:pointer;padding:14px 26px}
+#pad{position:fixed;bottom:env(safe-area-inset-bottom,0px);left:0;right:0;display:none;justify-content:space-between;padding:12px}
+#pad button{width:72px;height:72px;padding:0;margin-right:8px;opacity:.85}
+@media (pointer:coarse){#pad{display:flex}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<canvas id="mini" width="220" height="220"></canvas>
+<div id="hud"><span id="lap"></span><span id="rank"></span><span id="boost"></span></div>
+<div id="gauge"><i id="fill"></i></div>
+<div id="msg">
+<h1 id="title">동네 한 바퀴 카트</h1>
+<p id="text">3바퀴를 먼저 돌면 승리!<br>↑ 가속, ↓ 브레이크, ← → 방향 (WASD도 가능)<br>키가 안 먹으면 게임 화면을 한 번 클릭하세요<br>스페이스를 누른 채 꺾으면 드리프트, 게이지가 모여요<br>게이지가 차면 부스터 1개, Shift 또는 Z로 사용</p>
+<p id="who">혼자 달리는 중 (컴퓨터 3명)</p>
+<div id="maps"><button data-m="0">지옥의 지그재그 (어려움)</button> <button data-m="1">뱀길 협곡 (어려움)</button> <button data-m="2">얼음 미로 (어려움)</button> <button data-m="3">밤의 도심</button> <button data-m="4">화산 섬</button> <button data-m="5">벚꽃 길</button> <button data-m="6">해변 도로</button> <button data-m="7">우주 정거장</button></div>
+<p id="rec"></p>
+<div id="shop"></div>
+<button id="go">출발하기</button>
+<div><input id="nick" maxlength="8" placeholder="닉네임" style="width:120px;font-size:16px;padding:10px;border-radius:10px;border:0;user-select:text;-webkit-user-select:text"> <label><input type="checkbox" id="team"> 팀전 (출발하는 사람 기준)</label></div>
+<div><button id="mk">방 만들기</button> <input id="code" maxlength="4" inputmode="numeric" placeholder="숫자 4자리" style="width:110px;font-size:18px;padding:12px;border-radius:10px;border:0;user-select:text;-webkit-user-select:text"> <button id="join">참가</button></div>
+<p id="net">친구와 하려면 한 명이 방을 만들어요</p>
+<button id="copy" hidden>초대 링크 복사</button>
+<div><button id="exp">저장 코드 복사</button> <button id="imp">저장 코드 불러오기</button></div>
+<p id="board" style="white-space:pre-line;font-size:14px"></p>
+</div>
+<div id="pad">
+<div><button data-k="ArrowLeft" aria-label="왼쪽">◀</button><button data-k="ArrowRight" aria-label="오른쪽">▶</button></div>
+<div><button data-k=" ">드리프트</button><button data-k="z">부스터</button><button data-k="ArrowUp">가속</button></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+// 방장이 모두의 위치를 받아서 다시 나눠 주는 방식
+(()=>{
+ const $=id=>document.getElementById(id),mine={},others=new Map(),conns=[];
+ let peer=null,myId='me',listener=()=>{},sent=0,timer=0,gen=0;
+ const list=()=>[{peer:myId,sameTab:true,kind:'viewer',presence:mine},...[...others].map(([id,p])=>({peer:id,sameTab:false,kind:'viewer',presence:p}))];
+ const changed=()=>listener({peers:list()}),say=t=>$('net').textContent=t;
+ const send=(m,skip)=>conns.forEach(c=>c!==skip&&c.open&&c.send(m));
+ function wire(c,host,ok){
+  c.on('open',()=>{
+   if(host&&conns.length>=7){c.send({full:1});setTimeout(()=>c.close(),500);return}
+   conns.push(c);if(!host){ok();say('방에 들어왔어요')}});
+  c.on('data',m=>{
+   if(m.full){gen++;say('방이 꽉 찼어요 (최대 8명)');peer.destroy();return}
+   if(host&&!conns.includes(c))return;
+   if(m.gone)others.delete(m.gone);else if(m.id!==myId){others.set(m.id,m.p);if(host)send(m,c)}
+   changed()});
+  c.on('close',()=>{
+   const n=conns.indexOf(c);if(n<0)return;conns.splice(n,1);
+   if(host){others.delete(c.peer);send({gone:c.peer})}else{others.clear();say('연결이 끊겼어요. 다시 참가를 눌러 주세요')}
+   changed()});
+ }
+ function open(code,host,tries=1){
+  if(!window.Peer)return say('연결 도구를 불러오지 못했어요. 새로고침해 주세요');
+  const g=++gen;clearTimeout(timer);peer?.destroy();conns.length=0;others.clear();changed();
+  say(host?'방 만드는 중...':'연결 중... ('+tries+'/5)');
+  const retry=()=>{if(g!==gen)return;clearTimeout(timer);
+   if(tries<5)timer=setTimeout(()=>open(code,host,tries+1),1500);
+   else say('접속 실패. 코드를 확인하거나, 다른 와이파이나 휴대폰 데이터로 바꿔 보세요')};
+  const pr=peer=host?new Peer('dnkart8-'+code):new Peer();
+  if(!host)timer=setTimeout(retry,8000);
+  pr.on('open',id=>{if(g!==gen)return;myId=id;
+   if(!host)return wire(pr.connect('dnkart8-'+code,{reliable:true}),false,()=>clearTimeout(timer));
+   say('방 코드: '+code);$('copy').hidden=false;
+   $('copy').onclick=()=>navigator.clipboard.writeText(location.origin+location.pathname+'?room='+code).then(()=>$('copy').textContent='복사됨').catch(()=>say('방 코드: '+code+' (직접 알려주세요)'))});
+  if(host){pr.on('connection',c=>wire(c,true));pr.on('disconnected',()=>{if(g===gen&&!pr.destroyed)pr.reconnect()})}
+  pr.on('error',e=>{if(g!==gen)return;
+   if(host&&e.type==='unavailable-id')return mk();
+   if(!host&&!conns.length)return retry();
+   if(host&&!pr.open)say('방을 만들지 못했어요. 다시 눌러 주세요')});
+ }
+ const mk=()=>open(String(Math.floor(1000+Math.random()*9000)),true);
+ const join=()=>{const c=$('code').value.replace(/\D/g,'');if(c.length===4)open(c,false);else say('숫자 4자리를 입력해 주세요')};
+ $('mk').onclick=mk;$('join').onclick=join;
+ addEventListener('load',()=>{const c=new URLSearchParams(location.search).get('room');if(c){$('code').value=c;join()}});
+ const room={peers:list,onPeers:f=>{listener=f},presence:async p=>{
+  Object.assign(mine,p);const now=Date.now();
+  if(now-sent>50){sent=now;send({id:myId,p:mine})}}};
+ window.claude={use:async n=>n==='room'?room:null};
+})();
+</script>
+<script>
+const $=id=>document.getElementById(id),c=$('c'),x=c.getContext('2d');
+const maps=[
+ {name:'지옥의 지그재그',w:160,ground:'#3d8b57',patch:'#46975f',tree:["#1f5c38", "#2f7a49"],road:'#555a66',
+  p:[[0,0],[800,0],[1500,0],[1900,350],[1500,700],[700,600],[300,950],[700,1300],[1500,1200],[2100,1500],[1800,2000],[1000,1800],[300,2100],[-400,1700],[-100,1200],[-600,900],[-900,400],[-600,0]]},
+ {name:'뱀길 협곡',w:160,ground:'#d9a95f',patch:'#e2b66f',tree:["#8a5a32", "#b0764a"],road:'#6b5a52',
+  p:[[0,0],[900,0],[1800,0],[2200,300],[1900,600],[900,600],[400,850],[900,1100],[1900,1100],[2300,1400],[1900,1700],[900,1700],[300,1700],[-300,1500],[-100,1050],[-500,800],[-800,500],[-600,0]]},
+ {name:'얼음 미로',w:160,ground:'#dfeaf2',patch:'#eef5fa',tree:["#2d5d5a", "#f4fbff"],road:'#59677a',
+  p:[[0,0],[700,0],[1400,0],[1700,300],[1700,1400],[2000,1700],[2300,1400],[2300,300],[2600,0],[2900,300],[2900,2000],[2500,2400],[1200,2300],[900,1900],[1200,1400],[900,900],[500,1400],[300,2200],[-300,2300],[-600,1800],[-300,1200],[-900,700],[-600,0]]},
+ {name:'밤의 도심',ground:'#1d2440',patch:'#242d4f',tree:['#3b4675','#ffd97a'],road:'#3a3f4d',
+  p:[[0,0],[1700,0],[2200,500],[1600,900],[2600,1300],[2600,2300],[1600,2300],[1300,1600],[600,1600],[300,2500],[-900,2400],[-600,1400],[-1100,500]]},
+ {name:'화산 섬',ground:'#4a2f33',patch:'#5a3436',tree:['#2a1a1c','#ff6b2d'],road:'#5d5557',
+  p:[[0,0],[1400,-300],[2000,400],[3100,100],[3300,1300],[2300,1600],[3000,2600],[1800,3000],[900,2200],[0,2900],[-1100,2300],[-300,1500],[-1200,700]]},
+ {name:'벚꽃 길',ground:'#8fbf72',patch:'#9ac97d',tree:['#e58fb0','#ffc4da'],road:'#6a6470',
+  p:[[0,0],[1600,100],[2600,-300],[3300,700],[2700,1500],[1800,1100],[1100,1900],[1900,2700],[600,3100],[-600,2400],[-200,1500],[-900,700]]},
+ {name:'해변 도로',ground:'#f0dca0',patch:'#f6e6b4',tree:['#1f7a5a','#35a878'],road:'#6d6f78',
+  p:[[0,0],[2200,0],[3200,600],[3000,1600],[3700,2500],[2600,3100],[2000,2200],[900,2100],[400,3000],[-800,2700],[-1200,1400],[-800,400]]},
+ {name:'우주 정거장',ground:'#0d0b1f',patch:'#1a1636',tree:['#5b4bd1','#8ef0ff'],road:'#44415c',
+  p:[[0,0],[1500,-600],[2600,200],[1800,900],[3200,1600],[2800,2800],[1500,2400],[900,3300],[-500,3200],[-200,2100],[-1400,1800],[-600,1000],[-1200,0]]}
+];
+let map=0,track=[],N=0,trees=[],box;
+const rides=[
+ {name:'기본 카트',cost:0,max:390,acc:420,turn:2.4},
+ {name:'바이크',cost:200,max:400,acc:500,turn:2.85},
+ {name:'스포츠 카트',cost:400,max:430,acc:470,turn:2.45},
+ {name:'번개 카트',cost:900,max:465,acc:540,turn:2.55},
+ {name:'드리프트 카트',cost:600,max:420,acc:480,turn:2.9},
+ {name:'레이싱 바이크',cost:1200,max:470,acc:590,turn:2.8},
+ {name:'로켓 카트',cost:1600,max:490,acc:560,turn:2.45},
+ {name:'황금 카트',cost:2500,max:500,acc:620,turn:2.75}];
+let save={coins:0,own:[0],ride:0,best:{}};
+try{Object.assign(save,JSON.parse(localStorage.getItem('kart'))||{})}catch(e){}
+if(!rides[save.ride])save.ride=0;
+let cloud=null,queue=Promise.resolve(),where='이 브라우저에 저장 중';
+const store=()=>{try{localStorage.setItem('kart',JSON.stringify(save))}catch(e){}
+ if(cloud){const d=JSON.parse(JSON.stringify(save));queue=queue.then(()=>cloud.set(d)).catch(()=>{where='계정 저장 실패, 이 브라우저에는 저장됨';menu()})}};
+async function sync(){
+ try{
+  const db=await window.claude?.use('db'),user=await window.claude?.use('user'),id=user&&await user.id();
+  if(!db||!id)return;
+  const ref=db.doc('data/users/'+id+'/save'),snap=await ref.get();
+  cloud=ref;
+  if(snap.exists)save=Object.assign(save,JSON.parse(JSON.stringify(snap.data())));else store();
+  where='내 계정에 저장 중';
+  if(state==='menu'||state==='end'){if(state==='menu')reset();menu()}
+ }catch(e){}
+}
+const time=t=>Math.floor(t/60)+':'+(t%60).toFixed(2).padStart(5,'0');
+let team=0;
+save.board=save.board||{};save.name=save.name||'선수'+Math.floor(Math.random()*900+100);
+function addRecord(m,n,t){if(!maps[m]||!(t>0)||typeof n!=='string')return false;const b=save.board[m]=save.board[m]||{};n=n.slice(0,8);if(b[n]&&b[n]<=t)return false;b[n]=t;return true}
+function migrate(){if(save.v===2)return;for(const m of[0,1,2]){delete save.best[m];if(save.board)delete save.board[m]}save.v=2;store()}
+migrate();
+function showBoard(){
+ const top=Object.entries(save.board[map]||{}).sort((a,b)=>a[1]-b[1]).slice(0,8);
+ $('board').textContent=maps[map].name+' 랭킹\n'+(top.length?top.map(([n,t],i)=>(i+1)+'위  '+n+'  '+time(t)).join('\n'):'아직 기록 없음');
+}
+function results(){
+ const all=[{name:save.name,done,c:colors.indexOf(me.col),me:1},...(karts.length>1?[]:others().map(p=>p.presence))].sort((a,b)=>(a.done||1e9)-(b.done||1e9));
+ if(karts.length>1)return;
+ let out=all.map((r,i)=>(i+1)+'위 '+(team?(r.c?'[파랑] ':'[빨강] '):'')+r.name+'  '+(r.done?time(r.done):'달리는 중')).join('\n');
+ if(team){const sc=[0,0];all.forEach((r,i)=>{if(r.done)sc[r.c?1:0]+=[10,8,6,5,4,3,2,1][i]||0});
+  out='빨강 '+sc[0]+'점 : 파랑 '+sc[1]+'점'+(all.every(r=>r.done)?(sc[0]===sc[1]?' 무승부':sc[0]>sc[1]?' 빨강팀 승리!':' 파랑팀 승리!'):'')+'\n'+out}
+ $('text').textContent=out;
+}
+function menu(){
+ showBoard();
+ $('rec').textContent=where+'  |  코인 '+save.coins+'  |  이 트랙 최고 기록 '+(save.best[map]?time(save.best[map]):'없음');
+ $('shop').replaceChildren(...rides.map((r,i)=>{const b=document.createElement('button'),has=save.own.includes(i);
+  b.textContent=r.name+(save.ride===i?' (사용 중)':has?'':' '+r.cost+'코인');
+  b.style.opacity=save.ride===i?1:has||save.coins>=r.cost?.7:.35;
+  b.onclick=()=>{if(!has){if(save.coins<r.cost)return;save.coins-=r.cost;save.own.push(i)}save.ride=i;store();b.blur();if(state!=='count'&&state!=='race'){reset();menu()}};
+  return b}));
+}
+function load(m){
+ map=m;const pts=maps[m].p,n=pts.length;track=[];
+ pts.forEach((p,i)=>{const a=pts[(i+n-1)%n],b=pts[(i+1)%n],d=pts[(i+2)%n];
+  for(let s=0;s<40;s++){const t=s/40;track.push([0,1].map(k=>.5*(2*p[k]+(b[k]-a[k])*t+(2*a[k]-5*p[k]+4*b[k]-d[k])*t*t+(3*p[k]-a[k]-3*b[k]+d[k])*t*t*t)))}});
+ N=track.length;
+ const xs=track.map(p=>p[0]),ys=track.map(p=>p[1]);
+ box=[Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)];
+ let seed=m+7;const r=()=>(seed=seed*16807%2147483647)/2147483647;
+ trees=[];
+ for(let i=0;i<900&&trees.length<260;i++){
+  const tx=box[0]-500+r()*(box[2]-box[0]+1000),ty=box[1]-500+r()*(box[3]-box[1]+1000);
+  if(track.every(p=>Math.hypot(p[0]-tx,p[1]-ty)>190))trees.push([tx,ty,24+r()*30]);
+ }
+ document.querySelectorAll('[data-m]').forEach(b=>b.style.opacity=+b.dataset.m===m?1:.45);
+}
+const keys={};
+let karts,me,state='menu',count=0,last=0;
+let room=null,peers=[],race='',clock=0,done=0;
+const colors=['#e8433f','#3f7be8','#9b4fd1','#ff8c1a','#14b8a6','#ec4899','#eab308','#64748b'];
+function reset(){
+ const a=Math.atan2(track[1][1]-track[0][1],track[1][0]-track[0][0]);
+ const ids=room?room.peers().filter(p=>p.kind==='viewer').map(p=>p.peer).sort():[];
+ const mine=room?Math.max(0,room.peers().filter(p=>p.kind==='viewer').map(p=>p.peer).sort().indexOf((room.peers().find(p=>p.sameTab)||{}).peer)):0;
+ const make=i=>{const side=i%2?40:-40,back=Math.floor(i/2)*60;
+  return{x:track[0][0]-Math.cos(a)*back-Math.sin(a)*side,y:track[0][1]-Math.sin(a)*back+Math.cos(a)*side,a,m:a,cam:a,steer:0,v:0,col:colors[i%8],i:0,prog:back?-4:0,gauge:0,items:0,boost:0,skill:366+i*8,ride:i===0?save.ride:0,wait:4+i*2}};
+ me=make(mine);karts=[me];if(team&&ids.length>1)me.col=colors[mine%2];
+ if(ids.length<2)for(let i=1;i<4;i++)karts.push(make(i));
+ clock=done=0;
+}
+function near(k){ // 트랙에서 가장 가까운 지점 (현재 위치 주변만 탐색)
+ let best=1e9,bi=k.i;
+ for(let q=0;q<N;q++){const d=Math.hypot(k.x-track[q][0],k.y-track[q][1]);if(d<best){best=d;bi=q}}
+ let diff=bi-k.i;if(diff>N/2)diff-=N;if(diff<-N/2)diff+=N;
+ if(Math.abs(diff)<N/5){k.prog+=diff;k.i=bi} // 도로 판정은 트랙 전체, 진행도는 지름길 방지
+ return best;
+}
+function step(k,dt){
+ let turn=0,gas=0,max=rides[k.ride].max;const R=rides[k.ride];
+ if(k===me){
+  turn=(keys.ArrowRight?1:0)-(keys.ArrowLeft?1:0);
+  gas=keys.ArrowUp?1:keys.ArrowDown?-1:0;
+  k.sliding=!!(keys[' ']&&turn&&k.v>180);
+  if(k.sliding&&k.items<2){k.gauge+=dt*.5;if(k.gauge>=1){k.gauge=0;k.items++}}
+  const use=keys.z||keys.Z||keys.Shift;
+  if(use&&!k.used&&k.items&&k.boost<=0){k.items--;k.boost=2}
+  k.used=use;
+ }else{
+  const t=track[(k.i+7+Math.floor(k.v/100))%N];
+  k.wait-=dt;if(k.wait<0){k.boost=.8;k.wait=10+Math.random()*6}let d=Math.atan2(t[1]-k.y,t[0]-k.x)-k.a;
+  d=Math.atan2(Math.sin(d),Math.cos(d));turn=Math.max(-1,Math.min(1,d*3.5));gas=1;max=k.skill*(1-Math.min(.35,Math.abs(d)*.45))+(me.prog-k.prog>25?12:0);
+ }
+ const off=near(k)>(maps[map].w||190)/2;
+ if(k.boost>0){k.boost-=dt;max+=110}
+ if(off)max=160;
+ k.v+=(k.boost>0?560:gas>0?(k===me?R.acc:420)*(1-.6*Math.min(1,k.v/max)):gas<0?-400:-130)*dt;
+ if(k.v>max)k.v=Math.max(max,k.v-600*dt);
+ k.v=Math.max(0,k.v);
+ const drifting=k===me&&keys[' '],ease=(r)=>1-Math.exp(-r*dt); // 프레임 속도와 무관한 보간
+ k.steer+=(turn-k.steer)*ease(!turn?12:drifting?5:8);
+ k.a+=k.steer*(k===me?R.turn+(drifting?.25:0):3)*Math.min(1,k.v/150)*dt;
+ k.m+=(k.a-k.m)*ease(drifting?6:14); // 진행 방향이 차체를 살짝 늦게 따라감
+ k.cam+=(k.a-k.cam)*ease(6);
+ k.x+=Math.cos(k.m)*k.v*dt;k.y+=Math.sin(k.m)*k.v*dt;
+}
+const others=()=>karts.length>1?karts.slice(1):peers.filter(p=>p.presence.race===race);
+function rank(){
+ if(karts.length>1)return 1+karts.slice(1).filter(k=>k.prog>me.prog).length;
+ return 1+others().filter(p=>{const d=p.presence.done;return done?d>0&&d<done:d>0||p.presence.prog>me.prog}).length;
+}
+function end(){
+ state='end';done=clock;const r=rank(),coin=[100,70,50][r-1]||30,best=!save.best[map]||done<save.best[map];
+ if(best)save.best[map]=done;addRecord(map,save.name,done);save.coins+=coin;store();menu();
+ $('title').textContent=r===1?'우승!':r+'등으로 들어왔어요';
+ $('text').textContent='기록 '+time(done)+(best?' (최고 기록!)':'')+'  +'+coin+'코인';
+ $('go').textContent='다시 달리기';$('msg').style.display='flex';
+}
+function draw(){
+ const w=c.width=c.clientWidth,h=c.height=c.clientHeight,z=Math.max(.5,Math.min(1,w/900))*(me.zoom=(me.zoom||1)+((me.boost>0?.9:1)-(me.zoom||1))*.08);
+ const M=maps[map];x.fillStyle=M.ground;x.fillRect(0,0,w,h);
+ x.translate(w/2,h*.68);x.scale(z,z);x.rotate(-me.cam-Math.PI/2);x.translate(-me.x,-me.y);
+ x.fillStyle=M.patch;
+ for(let i=box[0]-800;i<box[2]+800;i+=240)for(let j=box[1]-800;j<box[3]+800;j+=240){x.beginPath();x.arc(i,j,60,0,7);x.fill()}
+ x.lineJoin='round';x.beginPath();track.forEach(p=>x.lineTo(...p));x.closePath();
+ const line=(wd,col,dash=[])=>{x.lineWidth=wd;x.strokeStyle=col;x.setLineDash(dash);x.stroke()};
+ const W=M.w||190;line(W+60,'#0002');line(W+24,'#fff');line(W+24,'#e8433f',[40,40]);line(W,M.road);line(120,'#0000000d');line(5,'#ffffffaa',[30,40]);x.setLineDash([]);
+ const p=track[0],q=track[1];
+ x.save();x.translate(...p);x.rotate(Math.atan2(q[1]-p[1],q[0]-p[0]));
+ for(let i=0;i<2;i++)for(let j=0;j<10;j++){x.fillStyle=(i+j)%2?'#111':'#fff';x.fillRect(i*19,-95+j*19,19,19)}
+ x.restore();
+ const remote=karts.length>1?[]:others().map(p=>({...p.presence,col:colors[p.presence.c%8]||'#fff'}));
+ [...remote,...karts].forEach(k=>{
+  if(!Number.isFinite(k.x+k.y+k.a))return;
+  x.save();x.translate(k.x,k.y);x.rotate(k.a);
+  if(k.boost>0){x.fillStyle='#ffd23f';x.beginPath();x.moveTo(-20,-9);x.lineTo(-75,0);x.lineTo(-20,9);x.fill()}
+  x.fillStyle='#0004';x.beginPath();x.ellipse(-2,7,30,19,0,0,7);x.fill();
+  if(k.ride===1||k.ride===5){x.fillStyle='#222';x.fillRect(-27,-5,17,10);x.fillRect(14,-4,16,8);x.fillStyle=k.col;x.fillRect(-14,-7,32,14);x.fillStyle='#fff';x.fillRect(11,-15,5,30);x.beginPath();x.arc(-2,0,9,0,7);x.fill();x.restore();return}
+  if(k.ride>1){x.fillStyle=['#fff','#fff','#fff','#ffd23f','#8ef0ff','#fff','#ff6b2d','#ffb300'][k.ride]||'#fff';x.fillRect(-31,-19,8,38)}
+  x.fillStyle='#222';for(const [a,b] of [[-20,-18],[8,-18],[-20,9],[8,9]])x.fillRect(a,b,14,9);
+  x.fillStyle=k.col;x.beginPath();x.moveTo(-22,-13);x.lineTo(8,-13);x.lineTo(27,-5);x.lineTo(27,5);x.lineTo(8,13);x.lineTo(-22,13);x.fill();
+  x.fillStyle='#0006';x.fillRect(-26,-15,7,30);x.fillStyle='#fff8';x.fillRect(8,-3,17,6);
+  x.fillStyle=k.sliding?'#ffd23f':'#fff';x.beginPath();x.arc(-3,0,8,0,7);x.fill();x.fillStyle='#234';x.fillRect(0,-5,4,10);
+  x.restore();
+ });
+ x.font='bold 20px system-ui';x.textAlign='center';x.fillStyle='#fff';
+ remote.forEach(k=>{if(!Number.isFinite(k.x+k.y))return;x.save();x.translate(k.x,k.y);x.rotate(me.cam+Math.PI/2);x.fillText(String(k.name||'').slice(0,8),0,-34);x.restore()});
+ const dot=(a,b,r,col)=>{x.fillStyle=col;x.beginPath();x.arc(a,b,r,0,7);x.fill()};
+ for(const [a,b,r] of trees){
+  if(Math.abs(a-me.x)>1600||Math.abs(b-me.y)>1600)continue;
+  dot(a+10,b+12,r,'#0003');dot(a,b,r,M.tree[0]);dot(a-r*.25,b-r*.25,r*.55,M.tree[1]);
+ }
+ const g=$('mini').getContext('2d'),sc=190/Math.max(box[2]-box[0],box[3]-box[1]),pos=(a,b)=>[15+(a-box[0])*sc,15+(b-box[1])*sc];
+ g.clearRect(0,0,220,220);g.strokeStyle='#fff';g.lineWidth=7;g.beginPath();track.forEach(p=>g.lineTo(...pos(...p)));g.closePath();g.stroke();
+ [...remote,...karts].reverse().forEach(k=>{g.fillStyle=k.col;g.beginPath();g.arc(...pos(k.x,k.y),k===me?10:7,0,7);g.fill()});
+}
+function loop(t){
+ const dt=Math.min(.033,(t-last)/1000||0);last=t;
+ if(state==='count'){count-=dt;if(count<=0)state='race'}
+ if(state==='race'){
+  clock+=dt;karts.forEach(k=>step(k,dt));
+  if(me.prog>=N*3)end();
+ }
+ if(room)room.presence({x:Math.round(me.x),y:Math.round(me.y),a:+me.a.toFixed(2),prog:me.prog,boost:me.boost>0?1:0,c:colors.indexOf(me.col),race,tr:map,team,name:save.name,best:save.best,ride:me.ride,done:+done.toFixed(2),st:state}).catch(()=>{});
+ draw();
+ x.setTransform(1,0,0,1,0,0);
+ if(me.boost>0){x.strokeStyle='#fff9';x.lineWidth=3;for(let i=0;i<24;i++){const g=Math.random()*7,r=Math.hypot(c.width,c.height)/2;x.beginPath();x.moveTo(c.width/2+Math.cos(g)*r*.55,c.height/2+Math.sin(g)*r*.55);x.lineTo(c.width/2+Math.cos(g)*r,c.height/2+Math.sin(g)*r);x.stroke()}}
+ if(state==='count'){x.fillStyle='#fff';x.textAlign='center';x.font='900 90px system-ui';x.fillText(Math.ceil(count),c.width/2,c.height*.35)}
+ if(state==='end')results();
+ $('lap').textContent=Math.max(1,Math.min(3,Math.floor(me.prog/N)+1))+' / 3 바퀴  '+time(state==='end'?done:clock);
+ $('rank').textContent=rank()+'등';
+ $('fill').style.width=(me.items>1?100:me.gauge*100)+'%';
+ $('boost').textContent='시속 '+Math.round(me.v/3)+'  부스터 '+me.items+'개';
+ requestAnimationFrame(loop);
+}
+function start(id,m=map,tm=$('team').checked?1:0){race=id;team=tm;load(maps[m]?m:0);reset();for(const k in keys)keys[k]=false;state='count';count=3;$('msg').style.display='none';$('go').blur();$('title').textContent='동네 한 바퀴 카트'}
+$('go').onclick=()=>start(Math.random().toString(36).slice(2));
+// 글자 대신 키 위치(code)로 읽어서 한글 입력 상태에서도 동작
+const map_={ArrowUp:'ArrowUp',ArrowDown:'ArrowDown',ArrowLeft:'ArrowLeft',ArrowRight:'ArrowRight',KeyW:'ArrowUp',KeyS:'ArrowDown',KeyA:'ArrowLeft',KeyD:'ArrowRight',Space:' ',KeyZ:'z',ShiftLeft:'z',ShiftRight:'z'};
+onkeydown=e=>{const k=map_[e.code]||map_[e.key];if(!k)return;if(state==='count'||state==='race')e.preventDefault();keys[k]=true};
+onkeyup=e=>{const k=map_[e.code]||map_[e.key];if(k)keys[k]=false};
+addEventListener('pointerdown',()=>focus());
+onblur=()=>{for(const k in keys)keys[k]=false};
+document.querySelectorAll('#pad button').forEach(b=>{
+ b.onpointerdown=()=>keys[b.dataset.k]=true;
+ b.onpointerup=b.onpointercancel=b.onpointerleave=()=>keys[b.dataset.k]=false;
+});
+document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>{load(+b.dataset.m);reset();menu();b.blur()});
+load(0);reset();menu();sync();
+$('exp').onclick=()=>{const code=btoa(encodeURIComponent(JSON.stringify(save)));
+ navigator.clipboard.writeText(code).then(()=>$('exp').textContent='복사됨').catch(()=>prompt('이 코드를 복사해 두세요',code))};
+$('imp').onclick=()=>{const code=prompt('저장 코드를 붙여넣으세요');if(!code)return;
+ try{const d=JSON.parse(decodeURIComponent(atob(code.trim())));if(!(d.coins>=0)||!Array.isArray(d.own))throw 0;
+  save=Object.assign(save,d);if(!rides[save.ride])save.ride=0;save.board=save.board||{};save.best=save.best||{};save.v=d.v;migrate();store();$('nick').value=save.name;reset();menu()}catch(e){alert('코드가 올바르지 않아요')}};
+$('nick').value=save.name;$('nick').oninput=()=>{save.name=$('nick').value.trim().slice(0,8)||'선수';store()};requestAnimationFrame(loop);
+(async()=>{
+ room=await window.claude?.use('room');if(!room)return;
+ room.onPeers(ch=>{
+  peers=ch.peers.filter(p=>!p.sameTab&&p.kind==='viewer');
+  let fresh=false;peers.forEach(p=>Object.entries(p.presence.best||{}).forEach(([m,t])=>{if(addRecord(m,p.presence.name,t))fresh=true}));
+  if(fresh){store();showBoard()}
+  $('who').textContent=peers.length?'친구 '+peers.length+'명 접속 중. 누구든 누르면 함께 출발해요':'혼자 달리는 중 (컴퓨터 3명)';
+  const h=peers.find(p=>p.presence.st==='count'&&p.presence.race!==race);
+  if(h&&(state==='menu'||state==='end'))start(h.presence.race,h.presence.tr,h.presence.team);
+ });
+})();
+</script>
+</body>
+</html>
